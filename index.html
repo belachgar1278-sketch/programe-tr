@@ -3561,13 +3561,21 @@ body.observer-mode #programHistoryModal {
                     '<span style="font-weight:900;min-width:24px;text-align:center;">' + (names.indexOf(name)+1) + '</span>' +
                     '<button type="button" class="btn line-down-btn" title="خفض الخط">⬇️</button>' +
                 '</div>' +
-                '<button type="button" class="btn btn-primary line-edit-btn">✏️ تعديل</button>';
+                '<button type="button" class="btn btn-primary line-edit-btn">✏️ تعديل</button>' +
+                '<button type="button" class="btn btn-delete line-delete-btn">🗑️ حذف</button>';
 
             var editBtn = row.querySelector('.line-edit-btn');
             editBtn.addEventListener('click', function(ev) {
                 ev.preventDefault();
                 ev.stopPropagation();
                 editLine(name);
+            });
+
+            var deleteBtn = row.querySelector('.line-delete-btn');
+            deleteBtn.addEventListener('click', function(ev) {
+                ev.preventDefault();
+                ev.stopPropagation();
+                deleteLine(name);
             });
 
             var upBtn = row.querySelector('.line-up-btn');
@@ -3591,6 +3599,57 @@ body.observer-mode #programHistoryModal {
 
             box.appendChild(row);
         });
+    }
+
+    function deleteLine(lineName) {
+        if (window.__isSupervisor) {
+            alert('حساب المشرف لا يملك صلاحية حذف الخطوط.');
+            return;
+        }
+        if (window.__isObserver) {
+            alert('حساب الملاحظ للعرض فقط ولا يملك صلاحية الحذف.');
+            return;
+        }
+        if (!lineDefaults || !Object.prototype.hasOwnProperty.call(lineDefaults, lineName)) {
+            alert('تعذر العثور على بيانات هذا الخط.');
+            return;
+        }
+
+        // لا نحذف الخط إذا كانت هناك حافلات مرتبطة به حتى لا نفقد ارتباطها.
+        var assignedBuses = (busData || []).filter(function(item) {
+            return item && item.line === lineName;
+        });
+        if (assignedBuses.length) {
+            alert('لا يمكن حذف هذا الخط لأنه مرتبط بـ ' + assignedBuses.length +
+                  ' حافلة. يرجى تغيير خط هذه الحافلات أولاً ثم إعادة المحاولة.');
+            return;
+        }
+
+        if (!confirm('هل أنت متأكد من حذف الخط: ' + lineName + ' ؟\nلا يمكن التراجع عن هذا الإجراء.')) {
+            return;
+        }
+
+        delete lineDefaults[lineName];
+
+        // إزالة تعريف الخط من البرامج المحفوظة حتى لا يعود عند استرجاعها.
+        Object.keys(programHistory || {}).forEach(function(date) {
+            var snap = programHistory[date];
+            if (snap && snap.lineDefaults && Object.prototype.hasOwnProperty.call(snap.lineDefaults, lineName)) {
+                delete snap.lineDefaults[lineName];
+            }
+        });
+
+        saveDataToStorage();
+        initDropdowns();
+        renderTable();
+        updateStats();
+        renderLinesManagementList();
+
+        if (window.__supabaseReady && typeof window.__queueSupabaseSave === 'function') {
+            try { window.__queueSupabaseSave(true); } catch (err) { console.warn(err); }
+        }
+
+        alert('تم حذف الخط بنجاح.');
     }
 
     function moveLine(lineName, direction) {
