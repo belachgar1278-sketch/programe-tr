@@ -3227,6 +3227,7 @@ body.observer-mode #programHistoryModal {
                 try {
                     syncMonitorManagerInputs();
                     saveDataToStorage();
+                    if(window.__supabaseReady && typeof window.__queueSupabaseSave === 'function') window.__queueSupabaseSave();
                     updateMonitorExportSheet();
                 } catch (err) {
                     console.error('تعذر حفظ تعديل برنامج المراقبين:', err);
@@ -3348,8 +3349,9 @@ body.observer-mode #programHistoryModal {
         currentProgram.statuses.push({name:name, assignment:'الراحة'});
 
         saveDataToStorage();
+        if(window.__supabaseReady && typeof window.__queueSupabaseSave === 'function') window.__queueSupabaseSave();
         renderMonitorManager();
-        alert('تمت إضافة المراقب إلى قاعدة البيانات.');
+        alert('تمت إضافة المراقب محلياً، وجارٍ مزامنته مع قاعدة البيانات.');
     }
 
     function escapeHtmlAttr(v) { return String(v).replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
@@ -3412,15 +3414,14 @@ body.observer-mode #programHistoryModal {
         try {
             saveDataToStorage();
             // لا نعرض نجاح الحفظ ولا نغلق النافذة قبل تأكيد الكتابة في قاعدة البيانات.
-            if(window.__supabaseReady && typeof window.__queueSupabaseSave === 'function') {
-                await window.__queueSupabaseSave(true);
-            }
+            if(!window.__supabaseReady || typeof window.__queueSupabaseSave !== 'function') throw new Error('لا يوجد اتصال نشط بقاعدة البيانات.');
+            await window.__queueSupabaseSave(true);
             updateMonitorExportSheet();
             closeMonitorsModal();
             alert('تم حفظ برنامج المراقبين ليوم '+formatArabicDate(date)+'.');
         } catch(err) {
             console.error('saveMonitorProgram:', err);
-            alert('تعذر تأكيد حفظ برنامج المراقبين في قاعدة البيانات. بقيت التعديلات محفوظة محلياً على هذا الجهاز؛ تحقق من الاتصال ثم أعد الضغط على حفظ.');
+            alert('تعذر حفظ برنامج المراقبين في قاعدة البيانات. بقيت نسخة محلية على هذا الجهاز.\n\nسبب الخطأ: '+(err.message||err));
         }
     }
 
@@ -4098,10 +4099,30 @@ body.observer-mode #programHistoryModal {
   // Supabase configuration: publishable/anon key only. Never put service_role here.
   const SUPABASE_URL = "https://hycokhbjhnkyyobzgtqg.supabase.co";
   const SUPABASE_KEY = "sb_publishable_zs0CMICbuA90TyOSXe1Kew_gajsj1_D";
-  const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
+  if (!window.supabase || typeof window.supabase.createClient !== 'function') {
+    console.error('Supabase JS library did not load. Check internet/CDN access.');
+    const loginError = document.getElementById('supabaseLoginError');
+    if (loginError) loginError.textContent = 'تعذر تحميل مكتبة الاتصال بقاعدة البيانات. تحقق من الإنترنت أو حجب cdn.jsdelivr.net.';
+    return;
+  }
+  const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY, {
+    auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true },
+    global: { headers: { 'X-Client-Info': 'taroudant-bus-app' } }
+  });
   window.__supabaseReady = false;
   window.__supabaseLoading = false;
   let saveTimer = null;
+  let saveChain = Promise.resolve();
+
+  function supabaseErrorText(error) {
+    if (!error) return 'خطأ غير معروف';
+    return [error.message, error.details, error.hint, error.code ? 'Code: '+error.code : '']
+      .filter(Boolean).join(' | ');
+  }
+  function setConnectionMessage(message, isError) {
+    const el = document.getElementById('supabaseLoginStatus');
+    if (el) { el.textContent = message; el.style.color = isError ? '#dc2626' : '#64748b'; }
+  }
 
   function statePayload(){
     return {
@@ -4123,26 +4144,42 @@ body.observer-mode #programHistoryModal {
 
   async function saveRemoteNow(){
     if(window.__isObserver) return;
-    if(!window.__supabaseReady) return;
+    if(!window.__supabaseReady) throw new Error('لا يوجد اتصال/جلسة نشطة مع Supabase. أعد تسجيل الدخول.');
     const row = { id: 1, state: statePayload(), updated_at: new Date().toISOString() };
     const {error} = await sb.from('taroudant_app_state').upsert(row, {onConflict:'id'});
     if(error) {
       console.error('Supabase save:', error);
-      throw error;
+      setConnectionMessage('فشل حفظ البيانات: '+supabaseErrorText(error), true);
+      throw new Error(supabaseErrorText(error));
     }
+    setConnectionMessage('متصل بقاعدة البيانات — آخر حفظ ناجح: '+new Date().toLocaleTimeString('ar-MA'), false);
+    return true;
   }
 
+  function enqueueRemoteSave(){
+    // تسلسل عمليات الكتابة لمنع وصول حفظ قديم بعد حفظ أحدث.
+    saveChain = saveChain.catch(function(){}) .then(saveRemoteNow);
+    return saveChain;
+  }
   window.__queueSupabaseSave = function(force){
-    if(window.__isObserver) return;
+    if(window.__isObserver) return Promise.resolve();
     clearTimeout(saveTimer);
-    if(force) return saveRemoteNow();
-    saveTimer = setTimeout(saveRemoteNow, 500);
+    if(force) return enqueueRemoteSave();
+    return new Promise(function(resolve){
+      saveTimer = setTimeout(function(){
+        enqueueRemoteSave().then(resolve).catch(function(error){
+          console.error('Supabase background save:', error);
+          setConnectionMessage('تعذر الحفظ التلقائي: '+supabaseErrorText(error), true);
+          resolve(false);
+        });
+      }, 700);
+    });
   };
 
   async function loadRemote(){
     window.__supabaseLoading = true;
     const {data, error} = await sb.from('taroudant_app_state').select('state').eq('id',1).maybeSingle();
-    if(error){ window.__supabaseLoading=false; throw error; }
+    if(error){ window.__supabaseLoading=false; setConnectionMessage('تعذر قراءة بيانات قاعدة البيانات: '+supabaseErrorText(error), true); throw new Error(supabaseErrorText(error)); }
 
     if(data && data.state){
       const st=data.state;
@@ -4249,9 +4286,9 @@ body.observer-mode #programHistoryModal {
       if(error) throw error;
       unlock(data.user);
       await loadRemote();
-      document.getElementById('supabaseLoginStatus').textContent='تم الاتصال بقاعدة البيانات بنجاح.';
+      setConnectionMessage('تم تسجيل الدخول وقراءة بيانات البرنامج بنجاح.', false);
     }catch(e){
-      err.textContent='فشل تسجيل الدخول: '+(e.message||'تحقق من البريد وكلمة المرور.');
+      err.textContent='فشل الاتصال: '+supabaseErrorText(e);
     }finally{ btn.disabled=false; btn.textContent='تسجيل الدخول'; }
   });
 
@@ -4292,7 +4329,7 @@ body.observer-mode #programHistoryModal {
   sb.auth.getSession().then(async function(res){
     if(res.data && res.data.session){
       unlock(res.data.session.user);
-      try{ await loadRemote(); }catch(e){ lock('تعذر تحميل البيانات من Supabase: '+e.message); }
+      try{ await loadRemote(); setConnectionMessage('تم الاتصال بقاعدة البيانات وتحميل البيانات.', false); }catch(e){ lock('تعذر تحميل البيانات من Supabase: '+supabaseErrorText(e)); }
     }else{
       lock();
     }
