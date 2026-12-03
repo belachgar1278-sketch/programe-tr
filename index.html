@@ -1992,6 +1992,7 @@ body.observer-mode #programHistoryModal {
     var driversList = JSON.parse(localStorage.getItem('taroudant_driversList')) || defaultDriversList;
     var busesList = JSON.parse(localStorage.getItem('taroudant_busesList')) || defaultBusesList;
     var lineDefaults = JSON.parse(localStorage.getItem('taroudant_lineDefaults')) || defaultLineDefaults;
+    var lineOrder = JSON.parse(localStorage.getItem('taroudant_lineOrder')) || [];
     var busData = JSON.parse(localStorage.getItem('taroudant_busData')) || defaultBusData;
     var driversCustomStatus = JSON.parse(localStorage.getItem('taroudant_driversCustomStatus')) || {};
     // حالات السائقين التي تم تعيينها صراحةً للبرنامج الحالي/تاريخه، لمنع اعتبار بيانات قديمة تعارضاً.
@@ -1999,6 +2000,34 @@ body.observer-mode #programHistoryModal {
     var driverLastRestDates = JSON.parse(localStorage.getItem('taroudant_driverLastRestDates')) || {};
     var busesCustomStatus = JSON.parse(localStorage.getItem('taroudant_busesCustomStatus')) || {};
     var programHistory = JSON.parse(localStorage.getItem('taroudant_programHistory')) || {};
+
+    // ترتيب افتراضي للخطوط، مع الاحتفاظ بأي خطوط إضافية وبإمكانية الترتيب اليدوي لاحقاً.
+    function getOrderedLineNames() {
+        var existing = Object.keys(lineDefaults || {});
+        var preferredGroups = [
+            ['برحيل'], ['اولاد عرفة','أولاد عرفة'], ['موسى الحمري'], ['سبت الكردان'],
+            ['اولاد تايمة','أولاد تايمة'], ['ارزان','أرزان'], ['برحيل اولوز','برحيل أولوز','اولوز','أولوز'],
+            ['تالوين','تابوين'], ['تازمورت'], ['ايت عزة','أيت عزة','أيت إعزة'], ['اهل الرمل','أهل الرمل']
+        ];
+        if (!Array.isArray(lineOrder) || !lineOrder.length) {
+            var used = [];
+            preferredGroups.forEach(function(aliases) {
+                var found = existing.find(function(name) {
+                    return used.indexOf(name) === -1 && aliases.some(function(alias) { return name.indexOf(alias) !== -1; });
+                });
+                if (found) used.push(found);
+            });
+            existing.forEach(function(name) { if (used.indexOf(name) === -1) used.push(name); });
+            lineOrder = used;
+        } else {
+            lineOrder = lineOrder.filter(function(name, index) {
+                return existing.indexOf(name) !== -1 && lineOrder.indexOf(name) === index;
+            });
+            existing.forEach(function(name) { if (lineOrder.indexOf(name) === -1) lineOrder.push(name); });
+        }
+        return lineOrder.slice();
+    }
+
     // مصدر مستقل لفحص البرنامج المعروض فعليًا، حتى لا تختلط حالات تاريخ آخر مع البرنامج الحالي.
     window.__validationProgramData = null;
     window.__validationStatusMap = null;
@@ -2052,6 +2081,7 @@ body.observer-mode #programHistoryModal {
         localStorage.setItem('taroudant_driversList', JSON.stringify(driversList));
         localStorage.setItem('taroudant_busesList', JSON.stringify(busesList));
         localStorage.setItem('taroudant_lineDefaults', JSON.stringify(lineDefaults));
+        localStorage.setItem('taroudant_lineOrder', JSON.stringify(getOrderedLineNames()));
         localStorage.setItem('taroudant_busData', JSON.stringify(busData));
         localStorage.setItem('taroudant_driversCustomStatus', JSON.stringify(driversCustomStatus));
         localStorage.setItem('taroudant_driverStatusExplicitByDate', JSON.stringify(driverStatusExplicitByDate));
@@ -2540,7 +2570,7 @@ body.observer-mode #programHistoryModal {
         lineSelect.innerHTML = "";
         lineFilter.innerHTML = '<option value="">جميع الخطوط</option>';
 
-        for (var line in lineDefaults) {
+        getOrderedLineNames().forEach(function(line) {
             var opt1 = document.createElement('option');
             opt1.value = line;
             opt1.textContent = line;
@@ -2550,7 +2580,7 @@ body.observer-mode #programHistoryModal {
             opt2.value = line;
             opt2.textContent = line;
             lineFilter.appendChild(opt2);
-        }
+        });
 
         updateDatalists();
     }
@@ -2581,9 +2611,7 @@ body.observer-mode #programHistoryModal {
         var filterLine = document.getElementById('lineFilter').value;
 
         var grouped = {};
-        for (var line in lineDefaults) {
-            grouped[line] = [];
-        }
+        getOrderedLineNames().forEach(function(line) { grouped[line] = []; });
 
         busData.forEach(function(item, index) {
             item.originalIndex = index;
@@ -2595,8 +2623,8 @@ body.observer-mode #programHistoryModal {
 
         var visibleBusesCount = 0;
 
-        for (var lineName in grouped) {
-            if (filterLine && filterLine !== lineName) continue;
+        getOrderedLineNames().concat(Object.keys(grouped).filter(function(n){ return getOrderedLineNames().indexOf(n) === -1; })).forEach(function(lineName) {
+            if (filterLine && filterLine !== lineName) return;
 
             var items = grouped[lineName];
             
@@ -2607,7 +2635,7 @@ body.observer-mode #programHistoryModal {
                 return matchSearch;
             });
 
-            if (filteredItems.length === 0 && searchVal !== "") continue;
+            if (filteredItems.length === 0 && searchVal !== "") return;
 
             var defs = lineDefaults[lineName] || { interval: "--", duration: "--" };
             var currentLineBusCount = items.length;
@@ -2667,7 +2695,7 @@ body.observer-mode #programHistoryModal {
                 `;
                 tbody.appendChild(tr);
             });
-        }
+        });
 
         document.getElementById('footerTotalBusses').innerText = visibleBusesCount;
     }
@@ -3542,7 +3570,7 @@ body.observer-mode #programHistoryModal {
         if (!box) return;
         box.innerHTML = '';
 
-        var names = Object.keys(lineDefaults);
+        var names = getOrderedLineNames();
         if (!names.length) {
             box.innerHTML = '<div style="padding:20px;text-align:center;color:#64748b;">لا توجد خطوط مضافة.</div>';
             return;
@@ -3653,7 +3681,7 @@ body.observer-mode #programHistoryModal {
     }
 
     function moveLine(lineName, direction) {
-        var names = Object.keys(lineDefaults);
+        var names = getOrderedLineNames();
         var index = names.indexOf(lineName);
         var newIndex = index + direction;
 
@@ -3685,6 +3713,7 @@ body.observer-mode #programHistoryModal {
         });
 
         lineDefaults = finalObj;
+        lineOrder = orderedNames.slice();
         saveDataToStorage();
         initDropdowns();
         renderTable();
@@ -4040,6 +4069,7 @@ body.observer-mode #programHistoryModal {
       driversList: driversList,
       busesList: busesList,
       lineDefaults: lineDefaults,
+      lineOrder: getOrderedLineNames(),
       busData: busData,
       driversCustomStatus: driversCustomStatus,
       driverStatusExplicitByDate: driverStatusExplicitByDate,
@@ -4077,6 +4107,7 @@ body.observer-mode #programHistoryModal {
       if(Array.isArray(st.driversList) && st.driversList.length) driversList=st.driversList;
       if(Array.isArray(st.busesList) && st.busesList.length) busesList=st.busesList;
       if(st.lineDefaults && Object.keys(st.lineDefaults).length) lineDefaults=st.lineDefaults;
+      if(Array.isArray(st.lineOrder)) lineOrder=st.lineOrder;
       if(Array.isArray(st.busData) && st.busData.length) busData=st.busData;
       if(st.driversCustomStatus) driversCustomStatus=st.driversCustomStatus;
       if(st.driverStatusExplicitByDate && typeof st.driverStatusExplicitByDate === 'object') driverStatusExplicitByDate=st.driverStatusExplicitByDate;
@@ -4590,8 +4621,15 @@ body.observer-mode #programHistoryModal {
     function driverStatusOnDate(driver,date){
         var snap=(typeof programHistory!=='undefined'?programHistory[date]:null);
         if(!snap)return null;
-        if(driverWorkedOnDate(driver,date))return 'عمل';
-        return String((snap.driversCustomStatus||{})[driver]||'الراحة').trim()||'الراحة';
+        // الحالة التي اختيرت صراحةً لهذا التاريخ في البرنامج المحفوظ لها الأولوية،
+        // حتى لو بقي اسم السائق ضمن بيانات الحافلة في النسخة المحفوظة.
+        var explicit = snap.explicitDriverStatuses || {};
+        if(Object.prototype.hasOwnProperty.call(explicit,driver)){
+            return String(explicit[driver] || 'الراحة').trim() || 'الراحة';
+        }
+        var storedStatus=String((snap.driversCustomStatus||{})[driver]||'').trim();
+        if(driverWorkedOnDate(driver,date) && storedStatus !== 'انتظار اصلاح الحافلة' && storedStatus !== 'مهمة في المرآب') return 'عمل';
+        return storedStatus || 'الراحة';
     }
     window.searchDriverHistory=function(){
         var q=(document.getElementById('adminDriverSearch')?.value||'').trim().toLowerCase();
@@ -4707,9 +4745,11 @@ body.observer-mode #programHistoryModal {
         var worked=(snap.busData||[]).some(function(row){
             return String(row.driver||'').split('/').map(function(x){return x.trim()}).includes(driver);
         });
-        var storedStatus=String((snap.driversCustomStatus||{})[driver]||'الراحة').trim() || 'الراحة';
+        var explicit=snap.explicitDriverStatuses || {};
+        if(Object.prototype.hasOwnProperty.call(explicit,driver)) return String(explicit[driver] || 'الراحة').trim() || 'الراحة';
+        var storedStatus=String((snap.driversCustomStatus||{})[driver]||'').trim();
         if(worked && storedStatus !== 'انتظار اصلاح الحافلة' && storedStatus !== 'مهمة في المرآب') return 'عمل';
-        return storedStatus;
+        return storedStatus || 'الراحة';
     }
 
     function escStatus(v){
