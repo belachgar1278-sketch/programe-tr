@@ -3178,10 +3178,15 @@ body.observer-mode #programHistoryModal {
         });
 
         // أضف تلقائياً أي اسم قديم موجود في برنامج محفوظ إلى قاعدة المراقبين حتى لا تختفي البيانات القديمة.
+        var monitorListChanged = false;
         (data.stations||[]).concat(data.lines||[], data.statuses||[]).forEach(function(r){
             var n=String(r.name||'').trim();
-            if(n && n!=='****' && n!=='*****' && n!=='******' && !monitorsList.includes(n)) monitorsList.push(n);
+            if(n && n!=='****' && n!=='*****' && n!=='******' && !monitorsList.includes(n)) {
+                monitorsList.push(n);
+                monitorListChanged = true;
+            }
         });
+        if (monitorListChanged) saveDataToStorage();
 
         var html = '';
         html += '<div class="monitor-section-card" style="background:#eef7ff;border-color:#b8d2e8">';
@@ -3212,7 +3217,25 @@ body.observer-mode #programHistoryModal {
         html += monitorManagerSection('مراقبي المحطات','stations',['المراقب','المحطة / المهمة'], data.stations, false);
         html += monitorManagerSection('مراقبي الخطوط','lines',['المراقب','الفترة','التوقيت','ملاحظة التوقيت','الخط'], data.lines, true);
         html += monitorManagerSection('الحالات الإدارية','statuses',['المراقب','الحالة / المهمة'], data.statuses, false);
-        document.getElementById('monitorManagerContent').innerHTML = html;
+        var managerContent = document.getElementById('monitorManagerContent');
+        managerContent.innerHTML = html;
+
+        // حفظ تلقائي فوري محلياً عند كل تعديل، ثم مزامنة مؤجلة إلى Supabase.
+        // يُربط المستمع مرة واحدة على الحاوية حتى لا تتكرر الأحداث عند إعادة العرض.
+        if (!managerContent.dataset.autosaveBound) {
+            var persistMonitorEdits = function() {
+                try {
+                    syncMonitorManagerInputs();
+                    saveDataToStorage();
+                    updateMonitorExportSheet();
+                } catch (err) {
+                    console.error('تعذر حفظ تعديل برنامج المراقبين:', err);
+                }
+            };
+            managerContent.addEventListener('input', persistMonitorEdits);
+            managerContent.addEventListener('change', persistMonitorEdits);
+            managerContent.dataset.autosaveBound = '1';
+        }
 
         // ربط أزرار الحذف بعد إنشاء العناصر فعلياً، لتفادي مشاكل أسماء المراقبين
         // التي تحتوي على مسافات أو رموز أو علامات اقتباس.
@@ -3351,6 +3374,8 @@ body.observer-mode #programHistoryModal {
         });
 
         renderMonitorManager();
+        saveDataToStorage();
+        updateMonitorExportSheet();
 
         // انتقل تلقائياً إلى آخر سطر لتسهيل اختيار المراقب.
         setTimeout(function(){
@@ -3366,23 +3391,37 @@ body.observer-mode #programHistoryModal {
         else if(key==='statuses') data.statuses.push({name:'****',assignment:'الراحة'});
         else data[key].push({name:'****',assignment:''});
         renderMonitorManager();
+        saveDataToStorage();
+        updateMonitorExportSheet();
     }
 
     function removeMonitorRow(key,index) {
         syncMonitorManagerInputs();
         var data=getMonitorProgramForDate(getProgramDateValue(),true);
         if(!data[key]) return;
-        data[key].splice(index,1); renderMonitorManager();
+        data[key].splice(index,1);
+        renderMonitorManager();
+        saveDataToStorage();
+        updateMonitorExportSheet();
     }
 
-    function saveMonitorProgram() {
+    async function saveMonitorProgram() {
         syncMonitorManagerInputs();
         var date=getProgramDateValue();
         if(!date) return alert('حدد تاريخ البرنامج أولاً.');
-        saveDataToStorage();
-        updateMonitorExportSheet();
-        closeMonitorsModal();
-        alert('تم حفظ برنامج المراقبين ليوم '+formatArabicDate(date)+'.');
+        try {
+            saveDataToStorage();
+            // لا نعرض نجاح الحفظ ولا نغلق النافذة قبل تأكيد الكتابة في قاعدة البيانات.
+            if(window.__supabaseReady && typeof window.__queueSupabaseSave === 'function') {
+                await window.__queueSupabaseSave(true);
+            }
+            updateMonitorExportSheet();
+            closeMonitorsModal();
+            alert('تم حفظ برنامج المراقبين ليوم '+formatArabicDate(date)+'.');
+        } catch(err) {
+            console.error('saveMonitorProgram:', err);
+            alert('تعذر تأكيد حفظ برنامج المراقبين في قاعدة البيانات. بقيت التعديلات محفوظة محلياً على هذا الجهاز؛ تحقق من الاتصال ثم أعد الضغط على حفظ.');
+        }
     }
 
     function formatArabicDate(dateValue) {
@@ -4087,7 +4126,10 @@ body.observer-mode #programHistoryModal {
     if(!window.__supabaseReady) return;
     const row = { id: 1, state: statePayload(), updated_at: new Date().toISOString() };
     const {error} = await sb.from('taroudant_app_state').upsert(row, {onConflict:'id'});
-    if(error) console.error('Supabase save:', error);
+    if(error) {
+      console.error('Supabase save:', error);
+      throw error;
+    }
   }
 
   window.__queueSupabaseSave = function(force){
